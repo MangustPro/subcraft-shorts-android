@@ -330,8 +330,10 @@ private fun ParakeetModelCard(
                     Text(
                         text = if (state.modelReady) {
                             "Локально на пристрої • ${state.modelSizeMb} МБ • Без підписок і інтернету"
+                        } else if (state.resumableMb > 0L) {
+                            "Збережено ${state.resumableMb} МБ — можна продовжити з того самого місця."
                         } else {
-                            "Завантажується 1 раз (~466 МБ), далі розпізнає українську за секунди без інтернету."
+                            "Завантажується 1 раз у 6 потоків (~640 МБ) прямо у фоні — можна згортати додаток."
                         },
                         color = SubCraftColors.TextSecondary,
                         fontSize = 12.sp,
@@ -355,11 +357,19 @@ private fun ParakeetModelCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "${state.modelTask.phase} ${state.modelTask.detail}",
-                        color = SubCraftColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${state.modelTask.phase} (${(state.modelTask.progress * 100).toInt()}%)",
+                            color = SubCraftColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "${state.modelTask.detail} • Качає у фоні",
+                            color = SubCraftColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
                     TextButton(
                         onClick = onCancel,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -371,7 +381,7 @@ private fun ParakeetModelCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Зупинити", color = SubCraftColors.AccentRed, fontWeight = FontWeight.Bold)
+                        Text("Пауза", color = SubCraftColors.AccentRed, fontWeight = FontWeight.Bold)
                     }
                 }
             } else if (!state.modelReady) {
@@ -386,7 +396,14 @@ private fun ParakeetModelCard(
                 ) {
                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Завантажити Parakeet v3 (~466 МБ)", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (state.resumableMb > 0L) {
+                            "Продовжити завантаження (є ${state.resumableMb} МБ)"
+                        } else {
+                            "Завантажити Parakeet v3 (6 потоків)"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

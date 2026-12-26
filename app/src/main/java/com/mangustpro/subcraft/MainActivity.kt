@@ -1,9 +1,13 @@
 package com.mangustpro.subcraft
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -55,6 +59,22 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val requestNotifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            // Start background download regardless of notification permission (dataSync service still runs!)
+            viewModel.startModelDownload()
+        }
+
+    private fun startModelDownloadWithNotificationPrompt() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startModelDownload()
+        }
+    }
+
     private val createSrtFile =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
             if (uri != null) {
@@ -104,7 +124,7 @@ class MainActivity : ComponentActivity() {
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                                 )
                             },
-                            onDownloadModel = { viewModel.startModelDownload() },
+                            onDownloadModel = { startModelDownloadWithNotificationPrompt() },
                             onCancelModelDownload = { viewModel.cancelModelDownload() },
                             onDeleteModel = { viewModel.deleteModel() },
                             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
@@ -116,6 +136,7 @@ class MainActivity : ComponentActivity() {
                         EditorScreen(
                             state = state,
                             viewModel = viewModel,
+                            onDownloadModel = { startModelDownloadWithNotificationPrompt() },
                             onAddMoreClips = {
                                 pickMultipleVideos.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)

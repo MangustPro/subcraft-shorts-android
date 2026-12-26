@@ -130,6 +130,7 @@ private val SWATCH_ACCENTS = listOf(
 fun EditorScreen(
     state: SubCraftUiState,
     viewModel: SubCraftViewModel,
+    onDownloadModel: () -> Unit,
     onAddMoreClips: () -> Unit,
     onSaveSrt: () -> Unit,
     onShareExported: (Uri) -> Unit
@@ -529,7 +530,7 @@ fun EditorScreen(
                     currentSec = currentSec,
                     onGenerate = { viewModel.generateSubtitles() },
                     onCancelStt = { viewModel.cancelStt() },
-                    onDownloadModel = { viewModel.startModelDownload() },
+                    onDownloadModel = onDownloadModel,
                     onCancelModel = { viewModel.cancelModelDownload() },
                     onAutoKeywords = { viewModel.applyAutoKeywordsToAll() },
                     onChangeMaxWords = { viewModel.setMaxWordsPerCue(it) },
@@ -705,7 +706,11 @@ private fun SubtitlesTabContent(
                 ) {
                     if (!state.modelReady) {
                         Text(
-                            "Спочатку завантаж локальну модель Parakeet v3 (~466 МБ)",
+                            if (state.resumableMb > 0L) {
+                                "Збережено ${state.resumableMb} МБ — можна продовжити у фоні"
+                            } else {
+                                "Завантаж локальну модель Parakeet v3 (6 потоків, працює у фоні)"
+                            },
                             color = SubCraftColors.TextSecondary,
                             fontSize = 13.sp
                         )

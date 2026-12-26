@@ -16,6 +16,9 @@ import com.mangustpro.subcraft.render.SavedExport
 import com.mangustpro.subcraft.render.VideoExporter
 import com.mangustpro.subcraft.render.VideoMetadataHelper
 import com.mangustpro.subcraft.stt.AudioDecoder
+import com.mangustpro.subcraft.stt.ModelDownloadBus
+import com.mangustpro.subcraft.stt.ModelDownloadEvent
+import com.mangustpro.subcraft.stt.ModelDownloadService
 import com.mangustpro.subcraft.stt.ModelManager
 import com.mangustpro.subcraft.stt.ParakeetEngine
 import com.mangustpro.subcraft.stt.TextUtils
@@ -38,6 +41,7 @@ data class TaskProgress(
 data class SubCraftUiState(
     val modelReady: Boolean = false,
     val modelSizeMb: Long = 0L,
+    val resumableMb: Long = 0L,
     val modelTask: TaskProgress? = null,
 
     val clips: List<VideoClipInfo> = emptyList(),
@@ -70,7 +74,6 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
     private val _state = MutableStateFlow(SubCraftUiState())
     val state: StateFlow<SubCraftUiState> = _state.asStateFlow()
 
-    private var modelJob: Job? = null
     private var sttJob: Job? = null
     private var lumaJob: Job? = null
     private var exportJob: Job? = null
@@ -78,55 +81,88 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
 
     init {
         refreshModelStatus()
+        observeBackgroundModelDownload()
         checkForUpdates(silent = true)
     }
 
-    fun refreshModelStatus() {
-        val ready = ModelManager.isModelReady(appContext)
-        val sizeMb = ModelManager.getModelSizeBytes(appContext) / (1024L * 1024L)
-        _state.update { it.copy(modelReady = ready, modelSizeMb = sizeMb) }
-    }
-
-    fun startModelDownload() {
-        if (modelJob?.isActive == true) return
-        modelJob = viewModelScope.launch {
-            try {
-                _state.update {
-                    it.copy(modelTask = TaskProgress("Завантаження Parakeet v3…", 0.01f, "Старт…"))
-                }
-                ModelManager.downloadAndExtractModel(appContext) { phase, progress, detail ->
-                    _state.update {
-                        it.copy(modelTask = TaskProgress(phase, progress, detail))
+    private fun observeBackgroundModelDownload() {
+        viewModelScope.launch {
+            ModelDownloadBus.event.collect { evt ->
+                when (evt) {
+                    ModelDownloadEvent.Idle -> Unit
+                    is ModelDownloadEvent.Running -> {
+                        _state.update {
+                            it.copy(
+                                modelTask = TaskProgress(
+                                    phase = evt.progress.phase,
+                                    progress = evt.progress.progress,
+                                    detail = evt.progress.detail
+                                )
+                            )
+                        }
                     }
-                }
-                refreshModelStatus()
-                _state.update {
-                    it.copy(
-                        modelTask = null,
-                        toastMessage = "Parakeet v3 встановлено! Тепер працює 100% офлайн."
-                    )
-                }
-            } catch (_: CancellationException) {
-                _state.update {
-                    it.copy(modelTask = null, toastMessage = "Завантаження моделі зупинено.")
-                }
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        modelTask = null,
-                        toastMessage = "Помилка завантаження: ${t.localizedMessage ?: "перевір інтернет"}"
-                    )
+                    ModelDownloadEvent.Completed -> {
+                        refreshModelStatus()
+                        _state.update {
+                            it.copy(
+                                modelTask = null,
+                                toastMessage = "Parakeet v3 встановлено! Тепер працює 100% офлайн."
+                            )
+                        }
+                        ModelDownloadBus.resetToIdle()
+                    }
+                    ModelDownloadEvent.Paused -> {
+                        refreshModelStatus()
+                        _state.update {
+                            it.copy(
+                                modelTask = null,
+                                toastMessage = "Завантаження на паузі — прогрес збережено для докачки."
+                            )
+                        }
+                        ModelDownloadBus.resetToIdle()
+                    }
+                    is ModelDownloadEvent.Failed -> {
+                        refreshModelStatus()
+                        _state.update {
+                            it.copy(
+                                modelTask = null,
+                                toastMessage = "Завантаження призупинено (прогрес збережено): ${evt.message}"
+                            )
+                        }
+                        ModelDownloadBus.resetToIdle()
+                    }
                 }
             }
         }
     }
 
+    fun refreshModelStatus() {
+        val ready = ModelManager.isModelReady(appContext)
+        val sizeMb = ModelManager.getModelSizeBytes(appContext) / (1024L * 1024L)
+        val resumableMb = if (ready) 0L else ModelManager.getResumableBytes(appContext) / (1024L * 1024L)
+        _state.update {
+            it.copy(
+                modelReady = ready,
+                modelSizeMb = sizeMb,
+                resumableMb = resumableMb
+            )
+        }
+    }
+
+    fun startModelDownload() {
+        if (ModelDownloadBus.event.value is ModelDownloadEvent.Running) return
+        _state.update {
+            it.copy(modelTask = TaskProgress("Запуск фонового завантаження…", 0.01f, "6 потоків • докачка"))
+        }
+        ModelDownloadService.start(appContext)
+    }
+
     fun cancelModelDownload() {
-        modelJob?.cancel()
-        modelJob = null
+        ModelDownloadService.pause(appContext)
     }
 
     fun deleteModel() {
+        cancelModelDownload()
         cancelStt()
         parakeetEngine.release()
         ModelManager.deleteModel(appContext)
@@ -545,7 +581,7 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
-        modelJob?.cancel()
+        // NOTE: Do NOT cancel ModelDownloadService here — it continues downloading safely in the background!
         sttJob?.cancel()
         lumaJob?.cancel()
         exportJob?.cancel()
