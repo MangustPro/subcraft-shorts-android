@@ -15,12 +15,12 @@ import com.mangustpro.subcraft.stt.StyledWordToken
 import com.mangustpro.subcraft.stt.TextUtils
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 /**
- * Single source of truth for subtitle drawing.
- * Used identically by BOTH live Jetpack Compose preview AND Media3 CanvasOverlay MP4 export (1:1 parity).
+ * Single source of truth for subtitle drawing (1:1 parity between live preview and Media3 MP4 export).
+ * Supports scaleY vertical stretch, letterSpacing, solid box opacity, and Auto-Tint / Scrim contrast.
  */
 object SubtitleRenderer {
 
@@ -61,16 +61,17 @@ object SubtitleRenderer {
         val parsed = TextUtils.parseWordTokens(cue.text)
         if (parsed.isEmpty()) return
 
-        // Scale everything relative to 1080px reference width (standard 1080x1920 Shorts)
         val scale = width / 1080f
         val fontSizePx = (style.fontSizePxRef * scale).coerceAtLeast(10f)
         val outlinePx = (style.outlineWidthRef * scale).coerceAtLeast(0f)
+        val scaleYFactor = (style.scaleYPercent / 100f).coerceIn(0.75f, 1.4f)
 
         val tf = getTypeface(context, style.font)
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = tf
             textSize = fontSizePx
             textSkewX = if (style.italic) -0.15f else 0f
+            letterSpacing = style.letterSpacingEm.coerceIn(-0.06f, 0.18f)
             textAlign = Paint.Align.LEFT
         }
         val strokePaint = Paint(textPaint).apply {
@@ -97,7 +98,6 @@ object SubtitleRenderer {
             )
         }
 
-        // Determine currently spoken word index
         var activeIdx = 0
         for (i in allItems.indices) {
             if (timeSec >= allItems[i].startSec - 0.02f) {
@@ -105,7 +105,6 @@ object SubtitleRenderer {
             }
         }
 
-        // In POP_IN mode, only show words spoken up to current time
         val visibleItems = if (style.animMode == AnimMode.POP_IN) {
             allItems.subList(0, (activeIdx + 1).coerceIn(1, allItems.size))
         } else {
@@ -118,11 +117,11 @@ object SubtitleRenderer {
         if (lines.isEmpty()) return
 
         val fm = textPaint.fontMetrics
-        val textHeight = fm.descent - fm.ascent
+        val rawTextHeight = fm.descent - fm.ascent
+        val textHeight = rawTextHeight * scaleYFactor
         val lineStep = textHeight * 1.18f
         val totalBlockHeight = textHeight + (lines.size - 1) * lineStep
 
-        // Center block vertically around style.yPercent, clamped inside frame with padding
         val marginV = 24f * scale
         val desiredCenterY = height * (style.yPercent / 100f)
         val minCenterY = marginV + totalBlockHeight / 2f
@@ -130,16 +129,19 @@ object SubtitleRenderer {
         val centerY = desiredCenterY.coerceIn(minCenterY, maxCenterY)
         val blockTopY = centerY - totalBlockHeight / 2f
 
-        // Compute adaptive contrast scrim if needed
+        // Compute adaptive contrast behavior
         val bgLuma = lumaMap?.sampleLuma(timeSec, style.yPercent / 100f) ?: 0.25f
-        val scrimAlpha = when (style.adaptiveContrast) {
-            AdaptiveContrast.OFF -> 0f
-            AdaptiveContrast.SCRIM -> 0.72f
-            AdaptiveContrast.AUTO -> {
-                // Smoothly add crisp dark glass scrim when background is bright (>0.58)
-                ((bgLuma - 0.56f) / 0.24f).coerceIn(0f, 1f) * 0.74f
+        val isBrightBg = bgLuma > 0.64f
+        val useAutoDarkText = style.adaptiveContrast == AdaptiveContrast.AUTO_TINT && isBrightBg && style.bgBoxOpacity < 0.35f
+
+        val scrimAlpha = max(
+            style.bgBoxOpacity.coerceIn(0f, 0.92f),
+            when (style.adaptiveContrast) {
+                AdaptiveContrast.SCRIM -> ((bgLuma - 0.42f) / 0.28f).coerceIn(0.45f, 0.78f)
+                AdaptiveContrast.AUTO_TINT -> 0f
+                AdaptiveContrast.OFF -> 0f
             }
-        }
+        )
 
         val maxMeasuredLineW = lines.maxOf { line ->
             line.sumOf { it.widthPx.toDouble() }.toFloat() + max(0, line.size - 1) * spaceWidth
@@ -155,7 +157,7 @@ object SubtitleRenderer {
                 blockTopY + totalBlockHeight + padY
             )
             val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb((scrimAlpha * 255).toInt().coerceIn(0, 220), 10, 12, 18)
+                color = Color.argb((scrimAlpha * 255).toInt().coerceIn(0, 235), 9, 11, 16)
             }
             canvas.drawRoundRect(scrimRect, 20f * scale, 20f * scale, scrimPaint)
         }
@@ -163,7 +165,7 @@ object SubtitleRenderer {
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = style.pillColor
             if (style.shadowEnabled) {
-                setShadowLayer(12f * scale, 0f, 4f * scale, Color.argb(140, 0, 0, 0))
+                setShadowLayer(12f * scale, 0f, 4f * scale, Color.argb(145, 0, 0, 0))
             }
         }
 
@@ -171,12 +173,12 @@ object SubtitleRenderer {
         val pillPadY = 8f * scale
         val pillRadius = 16f * scale
 
-        // Draw lines
         lines.forEachIndexed { lineIdx, line ->
             val lineW = line.sumOf { it.widthPx.toDouble() }.toFloat() + max(0, line.size - 1) * spaceWidth
             var cursorX = (width - lineW) / 2f
             val lineTopY = blockTopY + lineIdx * lineStep
-            val baselineY = lineTopY - fm.ascent
+            val lineCenterY = lineTopY + textHeight / 2f
+            val unscaledBaselineY = lineCenterY - (fm.ascent + fm.descent) / 2f
 
             line.forEach { item ->
                 val isActiveWord = item.index == activeIdx
@@ -185,12 +187,8 @@ object SubtitleRenderer {
                 val wordScale = when {
                     style.animMode == AnimMode.POP_IN && isActiveWord -> {
                         val p = (elapsed / 0.11f).coerceIn(0f, 1f)
-                        // Snappy overshoot pop: 0.85 -> 1.06 -> 1.0
-                        if (p < 0.65f) {
-                            0.85f + (p / 0.65f) * 0.21f
-                        } else {
-                            1.06f - ((p - 0.65f) / 0.35f) * 0.06f
-                        }
+                        if (p < 0.65f) 0.85f + (p / 0.65f) * 0.21f
+                        else 1.06f - ((p - 0.65f) / 0.35f) * 0.06f
                     }
                     style.animMode == AnimMode.PILL && isActiveWord -> {
                         val p = (elapsed / 0.09f).coerceIn(0f, 1f)
@@ -201,16 +199,14 @@ object SubtitleRenderer {
                 }
 
                 val wordCenterX = cursorX + item.widthPx / 2f
-                val wordCenterY = lineTopY + textHeight / 2f
+                val drawPill = style.animMode == AnimMode.PILL && isActiveWord
 
                 canvas.save()
                 if (wordScale != 1f) {
-                    canvas.scale(wordScale, wordScale, wordCenterX, wordCenterY)
+                    canvas.scale(wordScale, wordScale, wordCenterX, lineCenterY)
                 }
 
-                val drawPill = style.animMode == AnimMode.PILL && isActiveWord
                 if (drawPill) {
-                    // Compensate slight right slant of italic text on pill bounds
                     val skewPad = if (style.italic) fontSizePx * 0.08f else 0f
                     val pillRect = RectF(
                         cursorX - pillPadX - skewPad * 0.3f,
@@ -220,35 +216,56 @@ object SubtitleRenderer {
                     )
                     canvas.drawRoundRect(pillRect, pillRadius, pillRadius, pillPaint)
 
-                    // Crisp text inside pill (no muddy thick outline on bright pill)
+                    canvas.save()
+                    if (scaleYFactor != 1f) {
+                        canvas.scale(1f, scaleYFactor, wordCenterX, lineCenterY)
+                    }
                     textPaint.clearShadowLayer()
                     textPaint.color = style.pillTextColor
-                    canvas.drawText(item.display, cursorX, baselineY, textPaint)
+                    canvas.drawText(item.display, cursorX, unscaledBaselineY, textPaint)
+                    canvas.restore()
                 } else {
-                    val fillColor = when {
+                    val baseFillColor = when {
                         style.animMode == AnimMode.WORD_COLOR && isActiveWord -> style.keywordColor
                         style.animMode == AnimMode.POP_IN && isActiveWord -> style.keywordColor
                         item.isKeyword -> style.keywordColor
                         else -> style.textColor
                     }
 
-                    if (style.shadowEnabled) {
+                    val effectiveFill = if (useAutoDarkText && isLightColor(baseFillColor)) {
+                        0xFF10131A.toInt()
+                    } else {
+                        baseFillColor
+                    }
+                    val effectiveOutline = if (useAutoDarkText && isLightColor(baseFillColor)) {
+                        0xF2FFFFFF.toInt()
+                    } else {
+                        style.outlineColor
+                    }
+
+                    strokePaint.color = effectiveOutline
+                    if (style.shadowEnabled && !useAutoDarkText) {
                         strokePaint.setShadowLayer(
                             10f * scale,
                             0f,
                             4f * scale,
-                            Color.argb(190, 0, 0, 0)
+                            Color.argb(195, 0, 0, 0)
                         )
                     } else {
                         strokePaint.clearShadowLayer()
                     }
 
+                    canvas.save()
+                    if (scaleYFactor != 1f) {
+                        canvas.scale(1f, scaleYFactor, wordCenterX, lineCenterY)
+                    }
                     if (outlinePx > 0.2f) {
-                        canvas.drawText(item.display, cursorX, baselineY, strokePaint)
+                        canvas.drawText(item.display, cursorX, unscaledBaselineY, strokePaint)
                     }
                     textPaint.clearShadowLayer()
-                    textPaint.color = fillColor
-                    canvas.drawText(item.display, cursorX, baselineY, textPaint)
+                    textPaint.color = effectiveFill
+                    canvas.drawText(item.display, cursorX, unscaledBaselineY, textPaint)
+                    canvas.restore()
                 }
 
                 canvas.restore()
@@ -257,8 +274,15 @@ object SubtitleRenderer {
         }
     }
 
+    private fun isLightColor(argb: Int): Boolean {
+        val r = Color.red(argb) / 255.0
+        val g = Color.green(argb) / 255.0
+        val b = Color.blue(argb) / 255.0
+        val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return luma > 0.65
+    }
+
     private fun findActiveCue(cues: List<SubtitleCue>, timeSec: Float): SubtitleCue? {
-        // Binary search for fast rendering at 60fps
         var lo = 0
         var hi = cues.size - 1
         while (lo <= hi) {
@@ -316,7 +340,6 @@ object SubtitleRenderer {
         }
         if (current.isNotEmpty()) greedy.add(current)
 
-        // If exactly 2 lines and unbalanced (e.g. 3 words + 1 tiny word), find cleanest 2-line split
         if (greedy.size == 2 && items.size >= 3) {
             var bestSplit = -1
             var bestDiff = Float.MAX_VALUE
@@ -324,7 +347,7 @@ object SubtitleRenderer {
                 val w1 = lineWidth(items.subList(0, split), spaceWidth)
                 val w2 = lineWidth(items.subList(split, items.size), spaceWidth)
                 if (w1 <= maxWidth && w2 <= maxWidth) {
-                    val diff = kotlin.math.abs(w1 - w2)
+                    val diff = abs(w1 - w2)
                     if (diff < bestDiff) {
                         bestDiff = diff
                         bestSplit = split

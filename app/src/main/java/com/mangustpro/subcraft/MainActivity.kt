@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -29,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.mangustpro.subcraft.ui.EditorScreen
 import com.mangustpro.subcraft.ui.HomeScreen
 import com.mangustpro.subcraft.ui.SubCraftColors
@@ -38,6 +38,7 @@ import com.mangustpro.subcraft.ui.SubCraftViewModel
 class MainActivity : ComponentActivity() {
 
     private val viewModel: SubCraftViewModel by viewModels()
+    private var pendingBgAction: (() -> Unit)? = null
 
     private val pickSingleVideo =
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -61,17 +62,20 @@ class MainActivity : ComponentActivity() {
 
     private val requestNotifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            // Start background download regardless of notification permission (dataSync service still runs!)
-            viewModel.startModelDownload()
+            // Run queued background task regardless (Foreground Service dataSync still works!)
+            val action = pendingBgAction
+            pendingBgAction = null
+            action?.invoke()
         }
 
-    private fun startModelDownloadWithNotificationPrompt() {
+    private fun runWithBackgroundNotifPrompt(action: () -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            pendingBgAction = action
             requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            viewModel.startModelDownload()
+            action()
         }
     }
 
@@ -124,7 +128,9 @@ class MainActivity : ComponentActivity() {
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                                 )
                             },
-                            onDownloadModel = { startModelDownloadWithNotificationPrompt() },
+                            onDownloadModel = {
+                                runWithBackgroundNotifPrompt { viewModel.startModelDownload() }
+                            },
                             onCancelModelDownload = { viewModel.cancelModelDownload() },
                             onDeleteModel = { viewModel.deleteModel() },
                             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
@@ -136,7 +142,15 @@ class MainActivity : ComponentActivity() {
                         EditorScreen(
                             state = state,
                             viewModel = viewModel,
-                            onDownloadModel = { startModelDownloadWithNotificationPrompt() },
+                            onDownloadModel = {
+                                runWithBackgroundNotifPrompt { viewModel.startModelDownload() }
+                            },
+                            onStartStt = {
+                                runWithBackgroundNotifPrompt { viewModel.generateSubtitles() }
+                            },
+                            onStartExport = {
+                                runWithBackgroundNotifPrompt { viewModel.exportVideo() }
+                            },
                             onAddMoreClips = {
                                 pickMultipleVideos.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -185,7 +199,7 @@ class MainActivity : ComponentActivity() {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         } catch (_: Throwable) {
-            // Photo Picker URIs grant temporary read permission automatically
+            // Photo Picker grants temporary read access automatically
         }
     }
 }

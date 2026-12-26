@@ -12,15 +12,16 @@ import com.mangustpro.subcraft.model.UpdateInfo
 import com.mangustpro.subcraft.model.VideoClipInfo
 import com.mangustpro.subcraft.render.LumaAnalyzer
 import com.mangustpro.subcraft.render.LumaBandMap
+import com.mangustpro.subcraft.render.ProcessingBus
+import com.mangustpro.subcraft.render.ProcessingEvent
+import com.mangustpro.subcraft.render.ProcessingKind
+import com.mangustpro.subcraft.render.ProcessingService
 import com.mangustpro.subcraft.render.SavedExport
-import com.mangustpro.subcraft.render.VideoExporter
 import com.mangustpro.subcraft.render.VideoMetadataHelper
-import com.mangustpro.subcraft.stt.AudioDecoder
 import com.mangustpro.subcraft.stt.ModelDownloadBus
 import com.mangustpro.subcraft.stt.ModelDownloadEvent
 import com.mangustpro.subcraft.stt.ModelDownloadService
 import com.mangustpro.subcraft.stt.ModelManager
-import com.mangustpro.subcraft.stt.ParakeetEngine
 import com.mangustpro.subcraft.stt.TextUtils
 import com.mangustpro.subcraft.update.UpdateManager
 import kotlinx.coroutines.CancellationException
@@ -69,19 +70,17 @@ data class SubCraftUiState(
 class SubCraftViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val parakeetEngine = ParakeetEngine(appContext)
 
     private val _state = MutableStateFlow(SubCraftUiState())
     val state: StateFlow<SubCraftUiState> = _state.asStateFlow()
 
-    private var sttJob: Job? = null
     private var lumaJob: Job? = null
-    private var exportJob: Job? = null
     private var updateJob: Job? = null
 
     init {
         refreshModelStatus()
         observeBackgroundModelDownload()
+        observeBackgroundProcessing()
         checkForUpdates(silent = true)
     }
 
@@ -136,6 +135,73 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun observeBackgroundProcessing() {
+        viewModelScope.launch {
+            ProcessingBus.event.collect { evt ->
+                when (evt) {
+                    ProcessingEvent.Idle -> Unit
+                    is ProcessingEvent.Running -> {
+                        val tp = TaskProgress(evt.phase, evt.progress, evt.detail)
+                        _state.update { state ->
+                            if (evt.kind == ProcessingKind.STT) {
+                                state.copy(sttTask = tp, exportTask = null)
+                            } else {
+                                state.copy(exportTask = tp, sttTask = null)
+                            }
+                        }
+                    }
+                    is ProcessingEvent.SttCompleted -> {
+                        _state.update {
+                            it.copy(
+                                cues = evt.cues,
+                                sttTask = null,
+                                toastMessage = if (evt.cues.isEmpty()) {
+                                    "Мовлення не розпізнано — спробуй гучніше відео."
+                                } else {
+                                    "Готово: ${evt.cues.size} фраз (Parakeet v3)"
+                                }
+                            )
+                        }
+                        ProcessingBus.consumeTerminalEvent()
+                    }
+                    is ProcessingEvent.ExportCompleted -> {
+                        _state.update {
+                            it.copy(
+                                exportTask = null,
+                                lastExport = evt.saved
+                            )
+                        }
+                        ProcessingBus.consumeTerminalEvent()
+                    }
+                    is ProcessingEvent.Cancelled -> {
+                        _state.update {
+                            it.copy(
+                                sttTask = null,
+                                exportTask = null,
+                                toastMessage = if (evt.kind == ProcessingKind.STT) "Генерацію зупинено." else "Експорт зупинено."
+                            )
+                        }
+                        ProcessingBus.consumeTerminalEvent()
+                    }
+                    is ProcessingEvent.Failed -> {
+                        _state.update {
+                            it.copy(
+                                sttTask = null,
+                                exportTask = null,
+                                toastMessage = if (evt.kind == ProcessingKind.STT) {
+                                    "Помилка розпізнавання: ${evt.message}"
+                                } else {
+                                    "Помилка експорту: ${evt.message}"
+                                }
+                            )
+                        }
+                        ProcessingBus.consumeTerminalEvent()
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshModelStatus() {
         val ready = ModelManager.isModelReady(appContext)
         val sizeMb = ModelManager.getModelSizeBytes(appContext) / (1024L * 1024L)
@@ -163,8 +229,8 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteModel() {
         cancelModelDownload()
-        cancelStt()
-        parakeetEngine.release()
+        cancelProcessing()
+        ProcessingService.releaseEngine()
         ModelManager.deleteModel(appContext)
         refreshModelStatus()
         _state.update { it.copy(toastMessage = "Модель Parakeet v3 видалено з пам'яті.") }
@@ -172,8 +238,6 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
 
     fun openClips(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        cancelStt()
-        cancelExport()
         lumaJob?.cancel()
 
         viewModelScope.launch {
@@ -193,8 +257,7 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
     fun appendClips(newUris: List<Uri>) {
         if (newUris.isEmpty()) return
         val existingUris = _state.value.clips.map { Uri.parse(it.uriString) }
-        val combined = existingUris + newUris
-        openClips(combined)
+        openClips(existingUris + newUris)
     }
 
     fun moveClip(index: Int, delta: Int) {
@@ -217,8 +280,6 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeProject() {
-        cancelStt()
-        cancelExport()
         lumaJob?.cancel()
         _state.update {
             it.copy(
@@ -237,7 +298,7 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
                 val map = LumaAnalyzer.analyzeClips(appContext, uris, durationsMs)
                 _state.update { it.copy(lumaMap = map) }
             } catch (_: Throwable) {
-                // Optional optimization, safe to ignore
+                // Optional contrast optimization
             }
         }
     }
@@ -249,79 +310,47 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
             _state.update { it.copy(toastMessage = "Спочатку завантаж локальну модель Parakeet v3.") }
             return
         }
-        if (sttJob?.isActive == true) return
+        if (ProcessingBus.event.value is ProcessingEvent.Running) return
 
         val uris = current.clips.map { Uri.parse(it.uriString) }
-        val maxWords = current.style.maxWordsPerCue
-        val autoKeys = current.style.autoKeywords
-
-        sttJob = viewModelScope.launch {
-            try {
-                _state.update {
-                    it.copy(sttTask = TaskProgress("Витягування аудіо…", 0.03f, "MediaCodec 16 кГц"))
-                }
-                val decoded = AudioDecoder.decodeClipsTo16kMono(appContext, uris) { frac ->
-                    _state.update {
-                        it.copy(
-                            sttTask = TaskProgress(
-                                "Витягування аудіо…",
-                                0.03f + frac * 0.25f,
-                                "${(frac * 100).toInt()}%"
-                            )
-                        )
-                    }
-                }
-                if (decoded.samples.isEmpty()) {
-                    _state.update {
-                        it.copy(sttTask = null, toastMessage = "У відео не знайдено аудіодоріжки.")
-                    }
-                    return@launch
-                }
-
-                val cues = parakeetEngine.transcribe(
-                    samples = decoded.samples,
-                    sampleRate = decoded.sampleRate,
-                    maxWordsPerCue = maxWords,
-                    applyAutoKeywords = autoKeys
-                ) { phase, frac ->
-                    _state.update {
-                        it.copy(
-                            sttTask = TaskProgress(
-                                phase,
-                                0.28f + frac * 0.72f,
-                                "${((0.28f + frac * 0.72f) * 100).toInt()}%"
-                            )
-                        )
-                    }
-                }
-
-                _state.update {
-                    it.copy(
-                        cues = cues,
-                        sttTask = null,
-                        toastMessage = if (cues.isEmpty()) {
-                            "Мовлення не розпізнано — спробуй гучніше відео."
-                        } else {
-                            "Готово: ${cues.size} фраз (Parakeet v3)"
-                        }
-                    )
-                }
-            } catch (_: CancellationException) {
-                _state.update { it.copy(sttTask = null, toastMessage = "Генерацію зупинено.") }
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        sttTask = null,
-                        toastMessage = "Помилка розпізнавання: ${t.localizedMessage ?: "невідома"}"
-                    )
-                }
-            }
+        _state.update {
+            it.copy(sttTask = TaskProgress("Запуск Parakeet v3…", 0.02f, "Працює у фоні"))
         }
+        ProcessingService.startStt(
+            context = appContext,
+            uris = uris,
+            maxWordsPerCue = current.style.maxWordsPerCue,
+            applyAutoKeywords = current.style.autoKeywords
+        )
     }
 
-    fun cancelStt() {
-        sttJob?.cancel()
-        sttJob = null
+    fun exportVideo() {
+        val current = _state.value
+        if (current.clips.isEmpty()) return
+        if (ProcessingBus.event.value is ProcessingEvent.Running) return
+
+        val uris = current.clips.map { Uri.parse(it.uriString) }
+        _state.update {
+            it.copy(
+                exportTask = TaskProgress("Запуск GPU експорту…", 0.02f, "Працює у фоні"),
+                lastExport = null
+            )
+        }
+        ProcessingService.startExport(
+            context = appContext,
+            uris = uris,
+            cues = current.cues,
+            style = current.style,
+            lumaMap = current.lumaMap
+        )
+    }
+
+    fun cancelProcessing() {
+        ProcessingService.cancel(appContext)
+    }
+
+    fun clearLastExport() {
+        _state.update { it.copy(lastExport = null) }
     }
 
     fun applyPreset(preset: StylePreset) {
@@ -338,6 +367,18 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
         _state.update { state ->
             state.copy(style = transform(state.style), activePresetId = null)
         }
+    }
+
+    fun resetGeometry() {
+        updateStyle {
+            it.copy(
+                yPercent = 72f,
+                maxWidthPercent = 86f,
+                scaleYPercent = 100f,
+                letterSpacingEm = 0f
+            )
+        }
+        showMessage("Форму й позицію скинуто на стандарт")
     }
 
     fun toggleSafeZone() {
@@ -387,19 +428,6 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun toggleCueWordKeyword(cueId: String, wordIndex: Int) {
-        _state.update { state ->
-            val updated = state.cues.map { cue ->
-                if (cue.id == cueId) {
-                    cue.copy(text = TextUtils.toggleKeywordAt(cue.text, wordIndex))
-                } else {
-                    cue
-                }
-            }
-            state.copy(cues = updated)
-        }
-    }
-
     fun deleteCue(cueId: String) {
         _state.update { state ->
             state.copy(cues = state.cues.filterNot { it.id == cueId })
@@ -420,60 +448,6 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
 
     fun buildSrtContent(): String = TextUtils.formatSrt(_state.value.cues)
 
-    fun exportVideo() {
-        val current = _state.value
-        if (current.clips.isEmpty() || exportJob?.isActive == true) return
-
-        val uris = current.clips.map { Uri.parse(it.uriString) }
-        exportJob = viewModelScope.launch {
-            try {
-                _state.update {
-                    it.copy(
-                        exportTask = TaskProgress("Підготовка експорту…", 0.02f, "Media3 GPU"),
-                        lastExport = null
-                    )
-                }
-                val saved = VideoExporter.exportToGallery(
-                    context = appContext,
-                    clipUris = uris,
-                    cues = current.cues,
-                    style = current.style,
-                    lumaMap = current.lumaMap
-                ) { phase, frac ->
-                    _state.update {
-                        it.copy(
-                            exportTask = TaskProgress(phase, frac, "${(frac * 100).toInt()}%")
-                        )
-                    }
-                }
-                _state.update {
-                    it.copy(
-                        exportTask = null,
-                        lastExport = saved
-                    )
-                }
-            } catch (_: CancellationException) {
-                _state.update { it.copy(exportTask = null, toastMessage = "Експорт зупинено.") }
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        exportTask = null,
-                        toastMessage = "Помилка експорту: ${t.localizedMessage ?: "спробуй інше відео"}"
-                    )
-                }
-            }
-        }
-    }
-
-    fun cancelExport() {
-        exportJob?.cancel()
-        exportJob = null
-    }
-
-    fun clearLastExport() {
-        _state.update { it.copy(lastExport = null) }
-    }
-
     // --- GitHub Auto-Updater ---
 
     fun checkForUpdates(silent: Boolean = false) {
@@ -488,7 +462,7 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
                         updateInfo = info,
                         toastMessage = when {
                             info != null && !silent -> "Знайдено нову версію v${info.versionName}!"
-                            info == null && !silent -> "У тебе встановлена найновіша версія ✓"
+                            info == null && !silent -> "Встановлена найновіша версія ✓"
                             else -> state.toastMessage
                         }
                     )
@@ -512,7 +486,6 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
         val info = _state.value.updateInfo ?: return
         if (updateJob?.isActive == true) return
 
-        // If APK was already downloaded (e.g. returning from "Allow unknown apps" settings)
         val cachedPath = _state.value.pendingInstallApkPath
         if (cachedPath != null) {
             val f = File(cachedPath)
@@ -520,7 +493,7 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
                 val launched = UpdateManager.launchApkInstall(appContext, f)
                 if (!launched) {
                     _state.update {
-                        it.copy(toastMessage = "Дозволь встановлення для SubCraft і натисни «Оновити» ще раз.")
+                        it.copy(toastMessage = "Дозволь встановлення для SubCraft і натисни «Встановити APK» ще раз.")
                     }
                 }
                 return
@@ -546,7 +519,7 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
                 val launched = UpdateManager.launchApkInstall(appContext, apkFile)
                 if (!launched) {
                     _state.update {
-                        it.copy(toastMessage = "Дозволь встановлення з цього джерела і натисни «Встановити» ще раз.")
+                        it.copy(toastMessage = "Дозволь встановлення з цього джерела і натисни «Встановити APK» ще раз.")
                     }
                 }
             } catch (_: CancellationException) {
@@ -581,11 +554,8 @@ class SubCraftViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
-        // NOTE: Do NOT cancel ModelDownloadService here — it continues downloading safely in the background!
-        sttJob?.cancel()
+        // Foreground services (ModelDownloadService & ProcessingService) stay alive in background!
         lumaJob?.cancel()
-        exportJob?.cancel()
         updateJob?.cancel()
-        parakeetEngine.release()
     }
 }

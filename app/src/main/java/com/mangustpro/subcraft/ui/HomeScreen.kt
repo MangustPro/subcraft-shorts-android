@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mangustpro.subcraft.BuildConfig
@@ -77,14 +78,14 @@ fun HomeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SubCraftColors.BgDark)
+            .background(SubCraftColors.BgOled)
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header
+        // Minimalist Flagship Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -93,7 +94,7 @@ fun HomeScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             Brush.linearGradient(
@@ -106,20 +107,38 @@ fun HomeScreen(
                         text = "SC",
                         color = SubCraftColors.AccentYellowDark,
                         fontWeight = FontWeight.Black,
-                        fontSize = 18.sp
+                        fontSize = 17.sp,
+                        letterSpacing = (-0.5).sp
                     )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "SubCraft",
+                            color = SubCraftColors.TextPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.4).sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(SubCraftColors.AccentYellow.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "SHORTS",
+                                color = SubCraftColors.AccentYellow,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.6.sp
+                            )
+                        }
+                    }
                     Text(
-                        text = "SubCraft Shorts",
-                        color = SubCraftColors.TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "Локальні субтитри • v${BuildConfig.VERSION_NAME}",
-                        color = SubCraftColors.TextSecondary,
+                        text = "v${BuildConfig.VERSION_NAME} • Локальна студія",
+                        color = SubCraftColors.TextMuted,
                         fontSize = 12.sp
                     )
                 }
@@ -128,13 +147,16 @@ fun HomeScreen(
             IconButton(
                 onClick = { showSettings = true },
                 modifier = Modifier
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(SubCraftColors.SurfaceElevated)
+                    .background(SubCraftColors.SurfaceDark)
+                    .border(1.dp, SubCraftColors.BorderSubtle, CircleShape)
             ) {
                 Icon(
                     Icons.Rounded.Settings,
                     contentDescription = "Налаштування",
-                    tint = SubCraftColors.TextPrimary
+                    tint = SubCraftColors.TextSecondary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -149,22 +171,22 @@ fun HomeScreen(
             )
         }
 
-        // Primary CTA Card: Single Video
+        // Hero Studio Action: Single Shorts Video
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .clickable { onPickSingleVideo() },
-            shape = RoundedCornerShape(22.dp),
-            color = SubCraftColors.SurfaceCard,
-            border = BorderStroke(1.dp, SubCraftColors.AccentYellow.copy(alpha = 0.45f))
+            shape = RoundedCornerShape(24.dp),
+            color = SubCraftColors.SheetBg,
+            border = BorderStroke(1.dp, SubCraftColors.AccentYellow.copy(alpha = 0.32f))
         ) {
             Column(
                 modifier = Modifier
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                SubCraftColors.AccentYellow.copy(alpha = 0.14f),
+                                SubCraftColors.AccentYellow.copy(alpha = 0.10f),
                                 Color.Transparent
                             )
                         )
@@ -172,110 +194,129 @@ fun HomeScreen(
                     .padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(SubCraftColors.AccentYellow),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        Icons.Rounded.MovieCreation,
-                        contentDescription = null,
-                        tint = SubCraftColors.AccentYellowDark,
-                        modifier = Modifier.size(28.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SubCraftColors.AccentYellow),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.MovieCreation,
+                            contentDescription = null,
+                            tint = SubCraftColors.AccentYellowDark,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Новий проєкт",
+                            color = SubCraftColors.TextPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.3).sp
+                        )
+                        Text(
+                            text = "Вертикальні Shorts • TikTok • Reels",
+                            color = SubCraftColors.TextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
+
                 Text(
-                    text = "Обрати Shorts відео",
-                    color = SubCraftColors.TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                Text(
-                    text = "Відкрий вертикальне відео з Галереї, згенеруй українські субтитри локально та збережи готовий ролик у 1080p.",
+                    text = "Розпізнавання української мови локально на пристрої, 1:1 Veed-плашки, авто-ключові слова та фоновий GPU рендер.",
                     color = SubCraftColors.TextSecondary,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
                 )
-                Spacer(Modifier.height(2.dp))
+
                 Button(
                     onClick = onPickSingleVideo,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .height(48.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SubCraftColors.AccentYellow,
                         contentColor = SubCraftColors.AccentYellowDark
                     )
                 ) {
-                    Text("Вибрати відео з Галереї", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "Обрати відео з Галереї",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
 
-        // Secondary CTA Card: Merge Multiple Clips
+        // Secondary Action: Merge Multiple Clips
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .clickable { onPickMultipleVideos() },
             shape = RoundedCornerShape(18.dp),
-            color = SubCraftColors.SurfaceDark,
-            border = BorderStroke(1.dp, SubCraftColors.Border)
+            color = SubCraftColors.SheetBg,
+            border = BorderStroke(1.dp, SubCraftColors.BorderSubtle)
         ) {
             Row(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(SubCraftColors.SurfaceElevated),
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SubCraftColors.AccentCoral.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.Rounded.Layers,
                         contentDescription = null,
                         tint = SubCraftColors.AccentCoral,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Склеїти кілька відео",
                         color = SubCraftColors.TextPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Обери 2+ фрагменти по черзі — склеїмо і накладемо спільні субтитри",
+                        text = "2+ кліпи підряд зі спільними субтитрами",
                         color = SubCraftColors.TextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
+                        fontSize = 12.sp
                     )
                 }
             }
         }
 
-        // Local Parakeet v3 AI Model Status Card
+        // Local Parakeet v3 AI Model Card
         ParakeetModelCard(
             state = state,
             onDownload = onDownloadModel,
             onCancel = onCancelModelDownload
         )
 
-        // Lightweight Feature Chips
+        // Compact Status Chips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FeaturePill("100% офлайн", Modifier.weight(1f))
-            FeaturePill("Parakeet v3", Modifier.weight(1f))
-            FeaturePill("1:1 Veed плашки", Modifier.weight(1f))
+            FeaturePill("Фонова робота", Modifier.weight(1f))
+            FeaturePill("6 стилів Shorts", Modifier.weight(1f))
         }
     }
 
@@ -299,11 +340,11 @@ private fun ParakeetModelCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = SubCraftColors.SurfaceDark,
+        color = SubCraftColors.SheetBg,
         border = BorderStroke(
             1.dp,
-            if (state.modelReady) SubCraftColors.AccentGreen.copy(alpha = 0.35f)
-            else SubCraftColors.Border
+            if (state.modelReady) SubCraftColors.AccentGreen.copy(alpha = 0.30f)
+            else SubCraftColors.BorderSubtle
         )
     ) {
         Column(
@@ -314,30 +355,40 @@ private fun ParakeetModelCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = if (state.modelReady) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = if (state.modelReady) SubCraftColors.AccentGreen else SubCraftColors.AccentYellow,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (state.modelReady) SubCraftColors.AccentGreen.copy(alpha = 0.14f)
+                            else SubCraftColors.AccentYellow.copy(alpha = 0.14f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (state.modelReady) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (state.modelReady) SubCraftColors.AccentGreen else SubCraftColors.AccentYellow,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (state.modelReady) "Parakeet v3 готовий (офлайн)" else "Потрібна AI-модель Parakeet v3",
+                        text = if (state.modelReady) "Parakeet v3 готовий" else "AI-модель Parakeet v3",
                         color = SubCraftColors.TextPrimary,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        fontSize = 14.sp
                     )
                     Text(
                         text = if (state.modelReady) {
-                            "Локально на пристрої • ${state.modelSizeMb} МБ • Без підписок і інтернету"
+                            "Локально • ${state.modelSizeMb} МБ • Без підписок"
                         } else if (state.resumableMb > 0L) {
-                            "Збережено ${state.resumableMb} МБ — можна продовжити з того самого місця."
+                            "Збережено ${state.resumableMb} МБ — можна продовжити"
                         } else {
-                            "Завантажується 1 раз у 6 потоків (~640 МБ) прямо у фоні — можна згортати додаток."
+                            "6 потоків • працює у фоні • 1 раз (~640 МБ)"
                         },
                         color = SubCraftColors.TextSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
+                        fontSize = 12.sp
                     )
                 }
             }
@@ -347,8 +398,8 @@ private fun ParakeetModelCard(
                     progress = { state.modelTask.progress.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
                     color = SubCraftColors.AccentYellow,
                     trackColor = SubCraftColors.SurfaceElevated
                 )
@@ -362,12 +413,16 @@ private fun ParakeetModelCard(
                             text = "${state.modelTask.phase} (${(state.modelTask.progress * 100).toInt()}%)",
                             color = SubCraftColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${state.modelTask.detail} • Качає у фоні",
                             color = SubCraftColors.TextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     TextButton(
@@ -378,31 +433,36 @@ private fun ParakeetModelCard(
                             Icons.Rounded.Stop,
                             contentDescription = null,
                             tint = SubCraftColors.AccentRed,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Пауза", color = SubCraftColors.AccentRed, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(3.dp))
+                        Text("Пауза", color = SubCraftColors.AccentRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             } else if (!state.modelReady) {
                 Button(
                     onClick = onDownload,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SubCraftColors.SurfaceElevated,
                         contentColor = SubCraftColors.AccentYellow
                     )
                 ) {
-                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (state.resumableMb > 0L) {
-                            "Продовжити завантаження (є ${state.resumableMb} МБ)"
+                            "Продовжити (є ${state.resumableMb} МБ)"
                         } else {
-                            "Завантажити Parakeet v3 (6 потоків)"
+                            "Завантажити Parakeet v3"
                         },
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -421,8 +481,8 @@ private fun UpdateBannerCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = SubCraftColors.AccentGreen.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, SubCraftColors.AccentGreen.copy(alpha = 0.45f))
+        color = SubCraftColors.AccentGreen.copy(alpha = 0.11f),
+        border = BorderStroke(1.dp, SubCraftColors.AccentGreen.copy(alpha = 0.40f))
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -442,13 +502,15 @@ private fun UpdateBannerCard(
                         text = "Доступне оновлення v${info?.versionName ?: ""}",
                         color = SubCraftColors.TextPrimary,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        fontSize = 14.sp
                     )
                     if (!info?.releaseNotes.isNullOrBlank()) {
                         Text(
                             text = info!!.releaseNotes.lines().first().take(90),
                             color = SubCraftColors.TextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -459,8 +521,8 @@ private fun UpdateBannerCard(
                     progress = { state.updateTask.progress.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(4.dp)),
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
                     color = SubCraftColors.AccentGreen,
                     trackColor = SubCraftColors.SurfaceElevated
                 )
@@ -482,15 +544,17 @@ private fun UpdateBannerCard(
                             containerColor = SubCraftColors.AccentGreen,
                             contentColor = Color(0xFF06130A)
                         ),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(
                             if (state.pendingInstallApkPath != null) "Встановити APK" else "Оновити зараз",
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
                         )
                     }
                     TextButton(onClick = onDismiss) {
-                        Text("Пізніше", color = SubCraftColors.TextSecondary)
+                        Text("Пізніше", color = SubCraftColors.TextSecondary, fontSize = 13.sp)
                     }
                 }
             }
@@ -503,9 +567,9 @@ private fun FeaturePill(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(SubCraftColors.SurfaceDark)
-            .border(1.dp, SubCraftColors.Border, RoundedCornerShape(12.dp))
-            .padding(vertical = 10.dp, horizontal = 8.dp),
+            .background(SubCraftColors.SheetBg)
+            .border(1.dp, SubCraftColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(vertical = 9.dp, horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -513,7 +577,8 @@ private fun FeaturePill(text: String, modifier: Modifier = Modifier) {
             color = SubCraftColors.TextSecondary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -528,14 +593,14 @@ private fun SettingsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SubCraftColors.SurfaceDark,
+        containerColor = SubCraftColors.SheetBg,
         titleContentColor = SubCraftColors.TextPrimary,
         textContentColor = SubCraftColors.TextSecondary,
         title = { Text("Налаштування SubCraft", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Версія: v${BuildConfig.VERSION_NAME}\nРепозиторій оновлень: ${BuildConfig.GITHUB_REPO}",
+                    "Версія: v${BuildConfig.VERSION_NAME}\nОновлення: ${BuildConfig.GITHUB_REPO}",
                     fontSize = 13.sp,
                     lineHeight = 19.sp
                 )
@@ -583,7 +648,7 @@ private fun SettingsDialog(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "Видалити модель Parakeet (${state.modelSizeMb} МБ)",
+                            "Видалити Parakeet (${state.modelSizeMb} МБ)",
                             color = SubCraftColors.AccentRed
                         )
                     }

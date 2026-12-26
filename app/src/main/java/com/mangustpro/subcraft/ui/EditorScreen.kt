@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
@@ -63,8 +65,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,7 +73,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,18 +81,25 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -102,11 +108,13 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.mangustpro.subcraft.model.AdaptiveContrast
 import com.mangustpro.subcraft.model.AnimMode
+import com.mangustpro.subcraft.model.StylePreset
 import com.mangustpro.subcraft.model.StylePresets
 import com.mangustpro.subcraft.model.SubtitleCue
 import com.mangustpro.subcraft.model.SubtitleFont
 import com.mangustpro.subcraft.render.SubtitleRenderer
 import com.mangustpro.subcraft.stt.TextUtils
+import java.util.Locale
 
 private enum class EditorTab(val title: String) {
     SUBTITLES("Субтитри"),
@@ -116,13 +124,36 @@ private enum class EditorTab(val title: String) {
 
 private val SWATCH_ACCENTS = listOf(
     0xFFFFD23F.toInt(), // MangustPro Yellow
-    0xFFF97362.toInt(), // Veed Coral
-    0xFF22C55E.toInt(), // Neon Green
-    0xFF3B82F6.toInt(), // Vivid Blue
+    0xFFF97362.toInt(), // TikTok Coral
+    0xFF22C55E.toInt(), // Emerald Green
+    0xFF2563EB.toInt(), // Royal Blue
+    0xFF38BDF8.toInt(), // Cyan
     0xFFA855F7.toInt(), // Violet
     0xFFEC4899.toInt(), // Pink
     0xFFFFFFFF.toInt(), // White
     0xFF0A0C12.toInt()  // Black
+)
+
+private val SWATCH_TEXT = listOf(
+    0xFFFFFFFF.toInt(),
+    0xFFFFF3B0.toInt(),
+    0xFFFFD23F.toInt(),
+    0xFF38BDF8.toInt(),
+    0xFF4ADE80.toInt(),
+    0xFF0A0C12.toInt()
+)
+
+private val SWATCH_PILL_TEXT = listOf(
+    0xFF0A0C12.toInt(),
+    0xFFFFFFFF.toInt(),
+    0xFFFFF9DB.toInt()
+)
+
+private val SWATCH_OUTLINE = listOf(
+    0xFF000000.toInt(),
+    0xFF1E293B.toInt(),
+    0xFFFFFFFF.toInt(),
+    0xFFFFD23F.toInt()
 )
 
 @OptIn(UnstableApi::class)
@@ -131,16 +162,18 @@ fun EditorScreen(
     state: SubCraftUiState,
     viewModel: SubCraftViewModel,
     onDownloadModel: () -> Unit,
+    onStartStt: () -> Unit,
+    onStartExport: () -> Unit,
     onAddMoreClips: () -> Unit,
     onSaveSrt: () -> Unit,
     onShareExported: (Uri) -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by remember { mutableStateOf(EditorTab.SUBTITLES) }
     var editingCue by remember { mutableStateOf<SubtitleCue?>(null) }
     var isDraggingY by remember { mutableStateOf(false) }
 
-    // Precompute cumulative start offsets for multi-clip seamless playback
     val clipOffsetsMs = remember(state.clips) {
         val list = mutableListOf<Long>()
         var acc = 0L
@@ -152,7 +185,6 @@ fun EditorScreen(
     }
     val totalDurationMs = state.totalDurationMs.coerceAtLeast(1000L)
 
-    // First clip's portrait aspect ratio (default 9:16 for Shorts)
     val videoAspect = remember(state.clips) {
         val first = state.clips.firstOrNull()
         val w = first?.displayWidth?.takeIf { it > 0 } ?: 1080
@@ -160,7 +192,6 @@ fun EditorScreen(
         (w.toFloat() / h.toFloat()).coerceIn(0.45f, 1.8f)
     }
 
-    // ExoPlayer instance bound to this editor session
     val exoPlayer = remember(context) {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_ALL
@@ -170,13 +201,23 @@ fun EditorScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
 
-    // Sync playlist whenever clip list changes
     LaunchedEffect(state.clips) {
         val items = state.clips.map { MediaItem.fromUri(Uri.parse(it.uriString)) }
         exoPlayer.setMediaItems(items)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = false
         currentPosMs = 0L
+    }
+
+    // Pause preview playback cleanly when user switches apps (background services keep running!)
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     DisposableEffect(exoPlayer) {
@@ -192,7 +233,6 @@ fun EditorScreen(
         }
     }
 
-    // 60fps position ticker while playing so Canvas subtitles animate smoothly
     LaunchedEffect(exoPlayer, isPlaying, clipOffsetsMs) {
         while (true) {
             withFrameNanos {
@@ -204,7 +244,6 @@ fun EditorScreen(
                 }
             }
             if (!isPlaying) {
-                // While paused, wait until user seeks or resumes
                 kotlinx.coroutines.delay(120L)
             }
         }
@@ -226,101 +265,125 @@ fun EditorScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SubCraftColors.BgDark)
+            .background(SubCraftColors.BgOled)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. Compact Top Toolbar
+        // 1. Sleek Single-Row Top Toolbar (guaranteed NEVER to wrap vertically!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .height(52.dp)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    exoPlayer.pause()
-                    viewModel.closeProject()
-                }) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Назад",
-                        tint = SubCraftColors.TextPrimary
-                    )
-                }
-                Column {
-                    Text(
-                        text = if (state.clips.size > 1) "${state.clips.size} кліпи (склейка)" else state.clips.firstOrNull()?.displayName ?: "Shorts",
-                        color = SubCraftColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(128.dp)
-                    )
-                    Text(
-                        text = "${TextUtils.formatShortTime(totalDurationMs / 1000f)} • ${state.cues.size} фраз",
-                        color = SubCraftColors.TextSecondary,
-                        fontSize = 11.sp
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(SubCraftColors.SurfaceDark)
+                    .clickable {
+                        exoPlayer.pause()
+                        viewModel.closeProject()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Назад",
+                    tint = SubCraftColors.TextPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                IconButton(onClick = { viewModel.toggleSafeZone() }) {
-                    Icon(
-                        Icons.Rounded.CropPortrait,
-                        contentDescription = "Сітка Shorts",
-                        tint = if (state.showSafeZone) SubCraftColors.AccentYellow else SubCraftColors.TextSecondary
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (state.clips.size > 1) "${state.clips.size} кліпи" else state.clips.firstOrNull()?.displayName ?: "Shorts",
+                    color = SubCraftColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${TextUtils.formatShortTime(totalDurationMs / 1000f)} • ${state.cues.size} фраз",
+                    color = SubCraftColors.TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+
+            ToolbarIconBtn(
+                icon = Icons.Rounded.CropPortrait,
+                contentDescription = "Сітка Shorts",
+                active = state.showSafeZone,
+                onClick = { viewModel.toggleSafeZone() }
+            )
+
+            if (state.cues.isNotEmpty()) {
+                ToolbarIconBtn(
+                    icon = Icons.Rounded.Subtitles,
+                    contentDescription = "Зберегти SRT",
+                    active = false,
+                    onClick = onSaveSrt
+                )
+            }
+
+            // Crisp single-line Export Pill Button
+            val exportEnabled = state.exportTask == null && state.sttTask == null
+            Box(
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        if (exportEnabled) SubCraftColors.AccentYellow
+                        else SubCraftColors.SurfaceElevated
                     )
-                }
-                if (state.cues.isNotEmpty()) {
-                    IconButton(onClick = onSaveSrt) {
-                        Icon(
-                            Icons.Rounded.Subtitles,
-                            contentDescription = "Зберегти SRT",
-                            tint = SubCraftColors.TextSecondary
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
+                    .clickable(enabled = exportEnabled) {
                         exoPlayer.pause()
-                        viewModel.exportVideo()
-                    },
-                    enabled = state.exportTask == null && state.sttTask == null,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SubCraftColors.AccentYellow,
-                        contentColor = SubCraftColors.AccentYellowDark
-                    )
+                        onStartExport()
+                    }
+                    .padding(horizontal = 13.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Експорт", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                    Icon(
+                        Icons.Rounded.Download,
+                        contentDescription = null,
+                        tint = if (exportEnabled) SubCraftColors.AccentYellowDark else SubCraftColors.TextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Експорт",
+                        color = if (exportEnabled) SubCraftColors.AccentYellowDark else SubCraftColors.TextMuted,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
 
-        // 2. Portrait Video Preview Stage (1:1 Canvas Overlay + Drag Y + Safe Zone)
+        // 2. Generous OLED Portrait Video Stage (54% height, 1:1 Canvas Overlay)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.50f)
-                .background(Color(0xFF05060A))
-                .padding(vertical = 4.dp),
+                .weight(0.54f)
+                .background(SubCraftColors.BgOled)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .aspectRatio(videoAspect)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(1.dp, SubCraftColors.BorderSubtle, RoundedCornerShape(16.dp))
                     .background(Color.Black)
                     .pointerInput(Unit) {
                         detectTapGestures(
@@ -362,7 +425,6 @@ fun EditorScreen(
                     }
                 )
 
-                // Exact 1:1 SubtitleRenderer Canvas overlay
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawIntoCanvas { canvas ->
                         SubtitleRenderer.drawFrame(
@@ -377,22 +439,18 @@ fun EditorScreen(
                         )
                     }
 
-                    // Optional Shorts / TikTok Safe-Zone Guide
                     if (state.showSafeZone) {
-                        val danger = Color(0x44F43F5E)
-                        // Bottom caption/UI danger zone (~22%)
+                        val danger = Color(0x40F43F5E)
                         drawRect(
                             color = danger,
                             topLeft = Offset(0f, size.height * 0.78f),
                             size = Size(size.width, size.height * 0.22f)
                         )
-                        // Right side icons danger zone (~16% width, middle-bottom)
                         drawRect(
                             color = danger,
                             topLeft = Offset(size.width * 0.84f, size.height * 0.42f),
                             size = Size(size.width * 0.16f, size.height * 0.36f)
                         )
-                        // Safe line indicator at 78%
                         drawLine(
                             color = Color(0xCCFFD23F),
                             start = Offset(0f, size.height * 0.78f),
@@ -402,160 +460,174 @@ fun EditorScreen(
                     }
                 }
 
-                // Live Y-position badge while dragging subtitle vertically
                 if (isDraggingY) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = 10.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xCC090B10))
+                            .background(Color(0xD9090B10))
+                            .border(1.dp, SubCraftColors.AccentYellow.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = "Висота Y: ${state.style.yPercent.toInt()}%",
                             color = SubCraftColors.AccentYellow,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
-                // Subtle Play icon overlay when paused
                 if (!isPlaying) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(48.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
-                            .background(Color(0x88000000)),
+                            .background(Color(0x8A000000))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Rounded.PlayArrow,
                             contentDescription = "Відтворити",
                             tint = Color.White,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
             }
         }
 
-        // 3. Playback Scrubber Row
+        // 3. Sleek CapCut-Style Slim Playback Scrubber
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SubCraftColors.SurfaceDark)
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            IconButton(
-                onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
-                modifier = Modifier.size(36.dp)
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(SubCraftColors.SurfaceDark)
+                    .border(1.dp, SubCraftColors.BorderSubtle, CircleShape)
+                    .clickable { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (isPlaying) "Пауза" else "Старт",
-                    tint = SubCraftColors.AccentYellow
+                    tint = SubCraftColors.AccentYellow,
+                    modifier = Modifier.size(18.dp)
                 )
             }
+
             Text(
                 text = TextUtils.formatShortTime(currentSec),
                 color = SubCraftColors.TextPrimary,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum")
             )
-            Slider(
-                value = currentPosMs.toFloat(),
-                onValueChange = { seekGlobal(it.toLong()) },
-                valueRange = 0f..totalDurationMs.toFloat(),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = SubCraftColors.AccentYellow,
-                    activeTrackColor = SubCraftColors.AccentYellow,
-                    inactiveTrackColor = SubCraftColors.Border
-                )
+
+            SlimStudioSlider(
+                value = (currentPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f),
+                onValueChange = { frac -> seekGlobal((frac * totalDurationMs).toLong()) },
+                modifier = Modifier.weight(1f)
             )
+
             Text(
                 text = TextUtils.formatShortTime(totalDurationMs / 1000f),
-                color = SubCraftColors.TextSecondary,
-                fontSize = 11.sp
+                color = SubCraftColors.TextMuted,
+                fontSize = 11.sp,
+                style = TextStyle(fontFeatureSettings = "tnum")
             )
         }
 
-        // 4. Bottom Tab Bar
-        Row(
+        // 4. Elevated Matte Studio Bottom Sheet (Rounded top corners + segmented tabs)
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SubCraftColors.SurfaceDark)
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .weight(0.46f),
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+            color = SubCraftColors.SheetBg,
+            border = BorderStroke(1.dp, SubCraftColors.BorderSubtle)
         ) {
-            val tabs = listOf(EditorTab.SUBTITLES, EditorTab.STYLE, EditorTab.CLIPS)
-            tabs.forEach { tab ->
-                val selected = selectedTab == tab
-                val label = if (tab == EditorTab.CLIPS) "${tab.title} (${state.clips.size})" else tab.title
-                Box(
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Recessed Segmented Control
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) SubCraftColors.AccentYellow else SubCraftColors.SurfaceElevated)
-                        .clickable { selectedTab = tab }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SubCraftColors.BgOled)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = label,
-                        color = if (selected) SubCraftColors.AccentYellowDark else SubCraftColors.TextSecondary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-        }
-
-        // 5. Tab Content Area
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.50f)
-                .background(SubCraftColors.BgDark)
-        ) {
-            when (selectedTab) {
-                EditorTab.SUBTITLES -> SubtitlesTabContent(
-                    state = state,
-                    currentSec = currentSec,
-                    onGenerate = { viewModel.generateSubtitles() },
-                    onCancelStt = { viewModel.cancelStt() },
-                    onDownloadModel = onDownloadModel,
-                    onCancelModel = { viewModel.cancelModelDownload() },
-                    onAutoKeywords = { viewModel.applyAutoKeywordsToAll() },
-                    onChangeMaxWords = { viewModel.setMaxWordsPerCue(it) },
-                    onAddCue = { viewModel.addCueAt(currentSec) },
-                    onSeekTo = { seekGlobal((it * 1000f).toLong()) },
-                    onEditCue = {
-                        exoPlayer.pause()
-                        editingCue = it
+                    val tabs = listOf(EditorTab.SUBTITLES, EditorTab.STYLE, EditorTab.CLIPS)
+                    tabs.forEach { tab ->
+                        val selected = selectedTab == tab
+                        val label = if (tab == EditorTab.CLIPS) "${tab.title} (${state.clips.size})" else tab.title
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (selected) SubCraftColors.AccentYellow else Color.Transparent
+                                )
+                                .clickable { selectedTab = tab },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) SubCraftColors.AccentYellowDark else SubCraftColors.TextSecondary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
-                )
-                EditorTab.STYLE -> StyleTabContent(
-                    state = state,
-                    viewModel = viewModel
-                )
-                EditorTab.CLIPS -> ClipsTabContent(
-                    state = state,
-                    onAddMore = onAddMoreClips,
-                    onMove = { idx, delta -> viewModel.moveClip(idx, delta) },
-                    onRemove = { idx -> viewModel.removeClip(idx) }
-                )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (selectedTab) {
+                        EditorTab.SUBTITLES -> SubtitlesTabContent(
+                            state = state,
+                            currentSec = currentSec,
+                            onGenerate = onStartStt,
+                            onCancelStt = { viewModel.cancelProcessing() },
+                            onDownloadModel = onDownloadModel,
+                            onCancelModel = { viewModel.cancelModelDownload() },
+                            onAutoKeywords = { viewModel.applyAutoKeywordsToAll() },
+                            onChangeMaxWords = { viewModel.setMaxWordsPerCue(it) },
+                            onAddCue = { viewModel.addCueAt(currentSec) },
+                            onSeekTo = { seekGlobal((it * 1000f).toLong()) },
+                            onEditCue = {
+                                exoPlayer.pause()
+                                editingCue = it
+                            }
+                        )
+                        EditorTab.STYLE -> StyleTabContent(
+                            state = state,
+                            viewModel = viewModel
+                        )
+                        EditorTab.CLIPS -> ClipsTabContent(
+                            state = state,
+                            onAddMore = onAddMoreClips,
+                            onMove = { idx, delta -> viewModel.moveClip(idx, delta) },
+                            onRemove = { idx -> viewModel.removeClip(idx) }
+                        )
+                    }
+                }
             }
         }
     }
 
-    // Cue Editor Dialog (text + tap word chips for *keywords* + timing)
     editingCue?.let { cue ->
         CueEditDialog(
             cue = cue,
@@ -571,39 +643,42 @@ fun EditorScreen(
         )
     }
 
-    // Export Progress Modal
+    // Background-Capable Export Progress Modal
     if (state.exportTask != null) {
         AlertDialog(
             onDismissRequest = {},
-            containerColor = SubCraftColors.SurfaceDark,
+            containerColor = SubCraftColors.SheetBg,
             title = { Text("Експорт Shorts MP4", color = SubCraftColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "${state.exportTask.phase} (${state.exportTask.detail})",
-                        color = SubCraftColors.TextSecondary,
-                        fontSize = 14.sp
+                        color = SubCraftColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                     LinearProgressIndicator(
                         progress = { state.exportTask.progress.coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp)),
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
                         color = SubCraftColors.AccentYellow,
                         trackColor = SubCraftColors.SurfaceElevated
                     )
                     Text(
-                        "Апаратний рендер GPU • SubCraft зберігає напряму в Галерею",
-                        color = SubCraftColors.TextMuted,
-                        fontSize = 12.sp
+                        "Працює у фоні (GPU) — можеш згорнути додаток, по завершенню прийде сповіщення.",
+                        color = SubCraftColors.TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
                     )
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = { viewModel.cancelExport() },
-                    colors = ButtonDefaults.buttonColors(containerColor = SubCraftColors.AccentRed)
+                    onClick = { viewModel.cancelProcessing() },
+                    colors = ButtonDefaults.buttonColors(containerColor = SubCraftColors.AccentRed),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -617,7 +692,7 @@ fun EditorScreen(
     state.lastExport?.let { saved ->
         AlertDialog(
             onDismissRequest = { viewModel.clearLastExport() },
-            containerColor = SubCraftColors.SurfaceDark,
+            containerColor = SubCraftColors.SheetBg,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SubCraftColors.AccentGreen)
@@ -627,9 +702,9 @@ fun EditorScreen(
             text = {
                 val mb = saved.sizeBytes / (1024f * 1024f)
                 Text(
-                    "Файл: ${saved.displayName}\nПапка: Movies/SubCraft\nРозмір: ${String.format("%.1f МБ", mb)}",
+                    "Файл: ${saved.displayName}\nПапка: Movies/SubCraft\nРозмір: ${String.format(Locale.US, "%.1f МБ", mb)}",
                     color = SubCraftColors.TextSecondary,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     lineHeight = 20.sp
                 )
             },
@@ -639,7 +714,8 @@ fun EditorScreen(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SubCraftColors.AccentYellow,
                         contentColor = SubCraftColors.AccentYellowDark
-                    )
+                    ),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -652,6 +728,110 @@ fun EditorScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun ToolbarIconBtn(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (active) SubCraftColors.AccentYellow.copy(alpha = 0.16f)
+                else SubCraftColors.SurfaceDark
+            )
+            .border(
+                1.dp,
+                if (active) SubCraftColors.AccentYellow.copy(alpha = 0.6f) else SubCraftColors.BorderSubtle,
+                RoundedCornerShape(10.dp)
+            )
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = if (active) SubCraftColors.AccentYellow else SubCraftColors.TextSecondary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+/**
+ * Custom thin, responsive studio scrubber / slider (replaces chunky Material3 slider).
+ */
+@Composable
+private fun SlimStudioSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val clamped = value.coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .height(26.dp)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    onValueChange((offset.x / widthPx).coerceIn(0f, 1f))
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    onValueChange((change.position.x / widthPx).coerceIn(0f, 1f))
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackH = 4.dp.toPx()
+            val cy = size.height / 2f
+            val r = trackH / 2f
+            val thumbR = 6.5.dp.toPx()
+            val usableW = (size.width - thumbR * 2f).coerceAtLeast(1f)
+            val thumbX = thumbR + usableW * clamped
+
+            // Inactive track
+            drawRoundRect(
+                color = Color(0xFF232939),
+                topLeft = Offset(thumbR, cy - r),
+                size = Size(usableW, trackH),
+                cornerRadius = CornerRadius(r, r)
+            )
+            // Active track
+            drawRoundRect(
+                color = SubCraftColors.AccentYellow,
+                topLeft = Offset(thumbR, cy - r),
+                size = Size((thumbX - thumbR).coerceAtLeast(0f), trackH),
+                cornerRadius = CornerRadius(r, r)
+            )
+            // Soft glow halo
+            drawCircle(
+                color = SubCraftColors.AccentYellow.copy(alpha = 0.24f),
+                radius = thumbR * 1.65f,
+                center = Offset(thumbX, cy)
+            )
+            // Crisp thumb
+            drawCircle(
+                color = SubCraftColors.AccentYellow,
+                radius = thumbR,
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = Color(0xFF0A0C12),
+                radius = thumbR * 0.35f,
+                center = Offset(thumbX, cy)
+            )
+        }
     }
 }
 
@@ -672,28 +852,29 @@ private fun SubtitlesTabContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Active Model Download Progress
         if (state.modelTask != null) {
             TaskProgressCard(
                 task = state.modelTask,
+                subtitleHint = "Качає у фоні — можна згортати додаток",
+                cancelLabel = "Пауза",
                 onCancel = onCancelModel
             )
             return
         }
 
-        // Active STT Progress
         if (state.sttTask != null) {
             TaskProgressCard(
                 task = state.sttTask,
+                subtitleHint = "Розпізнає у фоні — можна перемкнути додаток",
+                cancelLabel = "Зупинити",
                 onCancel = onCancelStt
             )
             return
         }
 
-        // Empty state: One-tap generate
         if (state.cues.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -707,9 +888,9 @@ private fun SubtitlesTabContent(
                     if (!state.modelReady) {
                         Text(
                             if (state.resumableMb > 0L) {
-                                "Збережено ${state.resumableMb} МБ — можна продовжити у фоні"
+                                "Збережено ${state.resumableMb} МБ — продовжимо у фоні"
                             } else {
-                                "Завантаж локальну модель Parakeet v3 (6 потоків, працює у фоні)"
+                                "Потрібна локальна модель Parakeet v3 (качає у фоні)"
                             },
                             color = SubCraftColors.TextSecondary,
                             fontSize = 13.sp
@@ -724,26 +905,29 @@ private fun SubtitlesTabContent(
                         ) {
                             Icon(Icons.Rounded.CloudDownload, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Завантажити Parakeet v3", fontWeight = FontWeight.Bold)
+                            Text(
+                                if (state.resumableMb > 0L) "Продовжити завантаження" else "Завантажити Parakeet v3",
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     } else {
                         Button(
                             onClick = onGenerate,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
-                            shape = RoundedCornerShape(15.dp),
+                                .height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SubCraftColors.AccentYellow,
                                 contentColor = SubCraftColors.AccentYellowDark
                             )
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Згенерувати субтитри (Parakeet v3)", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                            Text("Згенерувати субтитри (Parakeet v3)", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                         }
                         Text(
-                            "Порада: перетягуй текст пальцем вгору/вниз прямо на відео",
+                            "Потягни субтитри пальцем по відео, щоб змінити висоту Y",
                             color = SubCraftColors.TextMuted,
                             fontSize = 12.sp
                         )
@@ -753,7 +937,7 @@ private fun SubtitlesTabContent(
             return
         }
 
-        // Quick Actions Strip when cues exist
+        // Quick Actions Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -768,16 +952,17 @@ private fun SubtitlesTabContent(
                 val active = state.style.maxWordsPerCue == count
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) SubCraftColors.AccentYellow else SubCraftColors.SurfaceElevated)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (active) SubCraftColors.AccentYellow else SubCraftColors.SurfaceDark)
+                        .border(1.dp, if (active) SubCraftColors.AccentYellow else SubCraftColors.BorderSubtle, RoundedCornerShape(9.dp))
                         .clickable { onChangeMaxWords(count) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "$count сл.",
                         color = if (active) SubCraftColors.AccentYellowDark else SubCraftColors.TextSecondary,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -800,24 +985,32 @@ private fun SubtitlesTabContent(
                     color = if (isActive) SubCraftColors.SurfaceElevated else SubCraftColors.SurfaceDark,
                     border = BorderStroke(
                         1.dp,
-                        if (isActive) SubCraftColors.AccentYellow else SubCraftColors.Border
+                        if (isActive) SubCraftColors.AccentYellow.copy(alpha = 0.75f) else SubCraftColors.BorderSubtle
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (isActive) SubCraftColors.AccentYellow else Color.Transparent)
+                        )
                         Text(
                             text = TextUtils.formatShortTime(cue.startSec),
                             color = if (isActive) SubCraftColors.AccentYellow else SubCraftColors.TextMuted,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            style = TextStyle(fontFeatureSettings = "tnum")
                         )
                         Text(
                             text = cue.text,
                             color = SubCraftColors.TextPrimary,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                             modifier = Modifier.weight(1f),
                             maxLines = 2,
@@ -825,13 +1018,13 @@ private fun SubtitlesTabContent(
                         )
                         IconButton(
                             onClick = { onEditCue(cue) },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.Edit,
                                 contentDescription = "Редагувати",
                                 tint = SubCraftColors.TextSecondary,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -851,11 +1044,11 @@ private fun StyleTabContent(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp)
     ) {
-        // 1. Shorts Presets
-        SectionLabel("Готові пресети для Shorts")
+        // 1. Visual Preset Cards (with miniature preview of each Shorts look!)
+        SectionLabel("Стилі для Shorts")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -863,42 +1056,16 @@ private fun StyleTabContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             StylePresets.all.forEach { preset ->
-                val active = state.activePresetId == preset.id
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { viewModel.applyPreset(preset) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (active) Color(preset.badgeColor).copy(alpha = 0.2f) else SubCraftColors.SurfaceDark,
-                    border = BorderStroke(
-                        1.5.dp,
-                        if (active) Color(preset.badgeColor) else SubCraftColors.Border
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(11.dp)
-                                .clip(CircleShape)
-                                .background(Color(preset.badgeColor))
-                        )
-                        Text(
-                            text = preset.name,
-                            color = SubCraftColors.TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
+                VisualPresetCard(
+                    preset = preset,
+                    selected = state.activePresetId == preset.id,
+                    onClick = { viewModel.applyPreset(preset) }
+                )
             }
         }
 
         // 2. Animation Mode
-        SectionLabel("Режим анімації")
+        SectionLabel("Анімація")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -914,7 +1081,7 @@ private fun StyleTabContent(
             }
         }
 
-        // 3. Font Picker (5 lightweight Cyrillic Shorts fonts)
+        // 3. Font Picker
         SectionLabel("Шрифт")
         Row(
             modifier = Modifier
@@ -931,92 +1098,172 @@ private fun StyleTabContent(
             }
         }
 
-        // 4. Quick Toggles + Adaptive Contrast
-        SectionLabel("Вигляд та контраст")
+        // 4. Toggles & Adaptive Contrast
+        SectionLabel("Вигляд і контраст фону")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            ChoicePill(
-                text = "ВЕЛИКІ",
-                selected = style.uppercase,
-                onClick = { viewModel.updateStyle { it.copy(uppercase = !it.uppercase) } }
-            )
-            ChoicePill(
-                text = "Курсив",
-                selected = style.italic,
-                onClick = { viewModel.updateStyle { it.copy(italic = !it.italic) } }
-            )
-            ChoicePill(
-                text = "Тінь",
-                selected = style.shadowEnabled,
-                onClick = { viewModel.updateStyle { it.copy(shadowEnabled = !it.shadowEnabled) } }
-            )
+            ChoicePill("ВЕЛИКІ", style.uppercase) {
+                viewModel.updateStyle { it.copy(uppercase = !it.uppercase) }
+            }
+            ChoicePill("Курсив", style.italic) {
+                viewModel.updateStyle { it.copy(italic = !it.italic) }
+            }
+            ChoicePill("Тінь", style.shadowEnabled) {
+                viewModel.updateStyle { it.copy(shadowEnabled = !it.shadowEnabled) }
+            }
             AdaptiveContrast.entries.forEach { mode ->
                 ChoicePill(
-                    text = "Фон: ${mode.labelUa}",
+                    text = mode.labelUa,
                     selected = style.adaptiveContrast == mode,
                     onClick = { viewModel.updateStyle { it.copy(adaptiveContrast = mode) } }
                 )
             }
         }
 
-        // 5. Color Swatches
-        SectionLabel("Колір плашки / ключових слів")
-        ColorSwatchRow(
-            selectedColor = style.pillColor,
-            onSelect = { color ->
-                // Auto pick readable text inside pill
-                val isBright = color == 0xFFFFD23F.toInt() || color == 0xFFFFFFFF.toInt() || color == 0xFF22C55E.toInt()
-                viewModel.updateStyle {
-                    it.copy(
-                        pillColor = color,
-                        keywordColor = color,
-                        pillTextColor = if (isBright) 0xFF0A0C12.toInt() else 0xFFFFFFFF.toInt()
-                    )
-                }
+        // 5. Granular Color Palettes (like Mac SubCraft Studio!)
+        if (style.animMode == AnimMode.PILL) {
+            SectionLabel("Колір плашки")
+            ColorSwatchRow(SWATCH_ACCENTS, style.pillColor) { c ->
+                viewModel.updateStyle { it.copy(pillColor = c) }
             }
-        )
+            SectionLabel("Текст усередині плашки")
+            ColorSwatchRow(SWATCH_PILL_TEXT, style.pillTextColor) { c ->
+                viewModel.updateStyle { it.copy(pillTextColor = c) }
+            }
+        }
 
-        SectionLabel("Колір основного тексту")
-        ColorSwatchRow(
-            selectedColor = style.textColor,
-            onSelect = { color -> viewModel.updateStyle { it.copy(textColor = color) } }
-        )
+        SectionLabel("Ключові слова (*слово*)")
+        ColorSwatchRow(SWATCH_ACCENTS, style.keywordColor) { c ->
+            viewModel.updateStyle { it.copy(keywordColor = c) }
+        }
 
-        // 6. Sliders
-        LabeledSlider(
-            label = "Розмір шрифту",
-            valueText = "${style.fontSizePxRef.toInt()} px",
-            value = style.fontSizePxRef,
-            range = 36f..110f,
-            onChange = { v -> viewModel.updateStyle { it.copy(fontSizePxRef = v) } }
-        )
-        LabeledSlider(
-            label = "Позиція по висоті (Y)",
-            valueText = "${style.yPercent.toInt()}%",
-            value = style.yPercent,
-            range = 12f..92f,
-            onChange = { v -> viewModel.updateStyle { it.copy(yPercent = v) } }
-        )
-        LabeledSlider(
-            label = "Максимальна ширина",
-            valueText = "${style.maxWidthPercent.toInt()}%",
-            value = style.maxWidthPercent,
-            range = 55f..95f,
-            onChange = { v -> viewModel.updateStyle { it.copy(maxWidthPercent = v) } }
-        )
-        LabeledSlider(
-            label = "Товщина обводки",
-            valueText = "${style.outlineWidthRef.toInt()}",
-            value = style.outlineWidthRef,
-            range = 0f..14f,
-            onChange = { v -> viewModel.updateStyle { it.copy(outlineWidthRef = v) } }
-        )
+        SectionLabel("Основний текст")
+        ColorSwatchRow(SWATCH_TEXT, style.textColor) { c ->
+            viewModel.updateStyle { it.copy(textColor = c) }
+        }
 
-        Spacer(Modifier.height(12.dp))
+        SectionLabel("Колір обводки")
+        ColorSwatchRow(SWATCH_OUTLINE, style.outlineColor) { c ->
+            viewModel.updateStyle { it.copy(outlineColor = c) }
+        }
+
+        // 6. Geometry & Typography Sliders (slim studio style + Reset Geometry!)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionLabel("Розмір і форма тексту")
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SubCraftColors.SurfaceDark)
+                    .clickable { viewModel.resetGeometry() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = SubCraftColors.TextSecondary, modifier = Modifier.size(13.dp))
+                Text("Скинути", color = SubCraftColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        StudioRangeSlider("Розмір шрифту", "${style.fontSizePxRef.toInt()} px", style.fontSizePxRef, 36f..110f) { v ->
+            viewModel.updateStyle { it.copy(fontSizePxRef = v) }
+        }
+        StudioRangeSlider("Висота (Y)", "${style.yPercent.toInt()}%", style.yPercent, 12f..92f) { v ->
+            viewModel.updateStyle { it.copy(yPercent = v) }
+        }
+        StudioRangeSlider("Ширина блоку", "${style.maxWidthPercent.toInt()}%", style.maxWidthPercent, 55f..95f) { v ->
+            viewModel.updateStyle { it.copy(maxWidthPercent = v) }
+        }
+        StudioRangeSlider("Розтягнення вгору-вниз", "${style.scaleYPercent.toInt()}%", style.scaleYPercent, 80f..135f) { v ->
+            viewModel.updateStyle { it.copy(scaleYPercent = v) }
+        }
+        StudioRangeSlider(
+            "Інтервал літер",
+            String.format(Locale.US, "%+.2f", style.letterSpacingEm),
+            style.letterSpacingEm,
+            -0.04f..0.14f
+        ) { v ->
+            viewModel.updateStyle { it.copy(letterSpacingEm = v) }
+        }
+        StudioRangeSlider("Обводка", "${style.outlineWidthRef.toInt()}", style.outlineWidthRef, 0f..14f) { v ->
+            viewModel.updateStyle { it.copy(outlineWidthRef = v) }
+        }
+        StudioRangeSlider("Фон-коробка", "${(style.bgBoxOpacity * 100).toInt()}%", style.bgBoxOpacity, 0f..0.90f) { v ->
+            viewModel.updateStyle { it.copy(bgBoxOpacity = v) }
+        }
+
+        Spacer(Modifier.height(14.dp))
+    }
+}
+
+@Composable
+private fun VisualPresetCard(
+    preset: StylePreset,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val s = preset.style
+    Surface(
+        modifier = Modifier
+            .width(116.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) SubCraftColors.SurfaceElevated else SubCraftColors.SurfaceDark,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) SubCraftColors.AccentYellow else SubCraftColors.BorderSubtle
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Mini visual badge showing exact preset vibe
+            val badgeBg = when {
+                s.animMode == AnimMode.PILL -> Color(s.pillColor)
+                s.bgBoxOpacity > 0.3f -> Color(0xCC090B10)
+                else -> Color(0xFF0A0C12)
+            }
+            val badgeTextCol = when (s.animMode) {
+                AnimMode.PILL -> Color(s.pillTextColor)
+                AnimMode.POP_IN, AnimMode.WORD_COLOR -> Color(s.keywordColor)
+                AnimMode.CLASSIC -> Color(s.textColor)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(badgeBg)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = preset.previewSample,
+                    color = badgeTextCol,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = if (s.italic) FontStyle.Italic else FontStyle.Normal,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Text(
+                text = preset.name,
+                color = if (selected) SubCraftColors.AccentYellow else SubCraftColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1030,8 +1277,8 @@ private fun ClipsTabContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1039,18 +1286,18 @@ private fun ClipsTabContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Порядок відео (${state.clips.size})",
+                "Порядок кліпів (${state.clips.size})",
                 color = SubCraftColors.TextPrimary,
                 fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+                fontSize = 13.sp
             )
             OutlinedButton(
                 onClick = onAddMore,
                 shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                border = BorderStroke(1.dp, SubCraftColors.AccentYellow)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                border = BorderStroke(1.dp, SubCraftColors.AccentYellow.copy(alpha = 0.7f))
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = SubCraftColors.AccentYellow, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = SubCraftColors.AccentYellow, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Додати кліп", color = SubCraftColors.AccentYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
@@ -1058,7 +1305,8 @@ private fun ClipsTabContent(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+            contentPadding = PaddingValues(bottom = 10.dp)
         ) {
             items(state.clips.indices.toList()) { idx ->
                 val clip = state.clips[idx]
@@ -1066,17 +1314,17 @@ private fun ClipsTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     color = SubCraftColors.SurfaceDark,
-                    border = BorderStroke(1.dp, SubCraftColors.Border)
+                    border = BorderStroke(1.dp, SubCraftColors.BorderSubtle)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "${idx + 1}.",
                             color = SubCraftColors.AccentYellow,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp
+                            fontSize = 13.sp
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -1098,22 +1346,22 @@ private fun ClipsTabContent(
                             IconButton(
                                 onClick = { onMove(idx, -1) },
                                 enabled = idx > 0,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Вгору", tint = if (idx > 0) SubCraftColors.TextPrimary else SubCraftColors.Border, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Вгору", tint = if (idx > 0) SubCraftColors.TextPrimary else SubCraftColors.Border, modifier = Modifier.size(16.dp))
                             }
                             IconButton(
                                 onClick = { onMove(idx, +1) },
                                 enabled = idx < state.clips.lastIndex,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Вниз", tint = if (idx < state.clips.lastIndex) SubCraftColors.TextPrimary else SubCraftColors.Border, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Вниз", tint = if (idx < state.clips.lastIndex) SubCraftColors.TextPrimary else SubCraftColors.Border, modifier = Modifier.size(16.dp))
                             }
                             IconButton(
                                 onClick = { onRemove(idx) },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Видалити", tint = SubCraftColors.AccentRed, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = "Видалити", tint = SubCraftColors.AccentRed, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -1139,7 +1387,7 @@ private fun CueEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SubCraftColors.SurfaceDark,
+        containerColor = SubCraftColors.SheetBg,
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1201,7 +1449,6 @@ private fun CueEditDialog(
                     }
                 }
 
-                // Timing nudges
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1223,7 +1470,8 @@ private fun CueEditDialog(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = SubCraftColors.AccentYellow,
                     contentColor = SubCraftColors.AccentYellowDark
-                )
+                ),
+                shape = RoundedCornerShape(10.dp)
             ) {
                 Text("Зберегти", fontWeight = FontWeight.Bold)
             }
@@ -1246,7 +1494,8 @@ private fun TimingAdjuster(label: String, valueSec: Float, onChange: (Float) -> 
                 TextUtils.formatShortTime(valueSec),
                 color = SubCraftColors.TextPrimary,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum")
             )
             SmallNudgeBtn("+0.1") { onChange(valueSec + 0.1f) }
         }
@@ -1267,43 +1516,58 @@ private fun SmallNudgeBtn(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TaskProgressCard(task: TaskProgress, onCancel: () -> Unit) {
+private fun TaskProgressCard(
+    task: TaskProgress,
+    subtitleHint: String,
+    cancelLabel: String,
+    onCancel: () -> Unit
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = SubCraftColors.SurfaceDark,
-        border = BorderStroke(1.dp, SubCraftColors.AccentYellow.copy(alpha = 0.4f))
+        border = BorderStroke(1.dp, SubCraftColors.AccentYellow.copy(alpha = 0.35f))
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(task.phase, color = SubCraftColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Text(task.detail, color = SubCraftColors.AccentYellow, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(task.phase, color = SubCraftColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(task.detail, color = SubCraftColors.AccentYellow, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
             LinearProgressIndicator(
                 progress = { task.progress.coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(9.dp)
-                    .clip(RoundedCornerShape(5.dp)),
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
                 color = SubCraftColors.AccentYellow,
                 trackColor = SubCraftColors.SurfaceElevated
             )
-            Button(
-                onClick = onCancel,
-                modifier = Modifier.align(Alignment.End),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = SubCraftColors.AccentRed)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Зупинити", fontWeight = FontWeight.Bold)
+                Text(
+                    subtitleHint,
+                    color = SubCraftColors.TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Rounded.Stop, contentDescription = null, tint = SubCraftColors.AccentRed, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text(cancelLabel, color = SubCraftColors.AccentRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
             }
         }
     }
@@ -1317,16 +1581,16 @@ private fun SmallChipButton(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(SubCraftColors.SurfaceElevated)
-            .border(1.dp, SubCraftColors.Border, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(9.dp))
+            .background(SubCraftColors.SurfaceDark)
+            .border(1.dp, SubCraftColors.BorderSubtle, RoundedCornerShape(9.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = SubCraftColors.AccentYellow, modifier = Modifier.size(14.dp))
-        Text(text, color = SubCraftColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Icon(icon, contentDescription = null, tint = SubCraftColors.AccentYellow, modifier = Modifier.size(13.dp))
+        Text(text, color = SubCraftColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }
 
@@ -1336,37 +1600,39 @@ private fun ChoicePill(text: String, selected: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) SubCraftColors.AccentYellow else SubCraftColors.SurfaceDark)
-            .border(1.dp, if (selected) SubCraftColors.AccentYellow else SubCraftColors.Border, RoundedCornerShape(10.dp))
+            .border(1.dp, if (selected) SubCraftColors.AccentYellow else SubCraftColors.BorderSubtle, RoundedCornerShape(10.dp))
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(
             text = text,
             color = if (selected) SubCraftColors.AccentYellowDark else SubCraftColors.TextPrimary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
 
 @Composable
-private fun ColorSwatchRow(selectedColor: Int, onSelect: (Int) -> Unit) {
+private fun ColorSwatchRow(colors: List<Int>, selectedColor: Int, onSelect: (Int) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        SWATCH_ACCENTS.forEach { argb ->
+        colors.forEach { argb ->
             val selected = selectedColor == argb
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
                     .background(Color(argb))
                     .border(
-                        width = if (selected) 3.dp else 1.dp,
-                        color = if (selected) Color.White else SubCraftColors.Border,
+                        width = if (selected) 2.5.dp else 1.dp,
+                        color = if (selected) SubCraftColors.AccentYellow else SubCraftColors.Border,
                         shape = CircleShape
                     )
                     .clickable { onSelect(argb) }
@@ -1380,36 +1646,35 @@ private fun SectionLabel(text: String) {
     Text(
         text = text,
         color = SubCraftColors.TextSecondary,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.2.sp
     )
 }
 
 @Composable
-private fun LabeledSlider(
+private fun StudioRangeSlider(
     label: String,
     valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit
 ) {
-    Column {
+    val span = (range.endInclusive - range.start).coerceAtLeast(0.0001f)
+    val norm = ((value - range.start) / span).coerceIn(0f, 1f)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(label, color = SubCraftColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Text(valueText, color = SubCraftColors.AccentYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = SubCraftColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(valueText, color = SubCraftColors.AccentYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold, style = TextStyle(fontFeatureSettings = "tnum"))
         }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = SubCraftColors.AccentYellow,
-                activeTrackColor = SubCraftColors.AccentYellow,
-                inactiveTrackColor = SubCraftColors.Border
-            )
+        SlimStudioSlider(
+            value = norm,
+            onValueChange = { f -> onChange(range.start + f * span) },
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }
